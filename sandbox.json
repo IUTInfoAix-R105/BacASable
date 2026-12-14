@@ -1,0 +1,7 @@
+{
+  "id": "r1.05-bac-a-sable",
+  "label": "R1.05 - Bac à sable",
+  "title": "Algèbre relationnelle",
+  "mode": "algebra",
+  "dataFile": "data/oracle.sql"
+}
