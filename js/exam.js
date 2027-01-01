@@ -65,6 +65,106 @@ export function refusal(text, { views = false } = {}) {
   return ddl() ?? (last === ";" || unclosed ? null : MISSING);
 }
 
+const SQL_QUERY_STARTERS = new Set(["SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE"]);
+
+function checkStatementKind(words, views) {
+  const first = words[0];
+
+  if (first === "BEGIN" || first === "DECLARE") {
+    return "Les blocs PL/SQL (BEGIN / DECLARE) ne sont pas admis : écrivez une seule requête SQL.";
+  }
+  if (DDL.has(first)) {
+    if (views && VIEW.test(words.slice(0, 7).join(" "))) {
+      return words.length < 3 ? `Instruction ${first} VIEW incomplète.` : null;
+    }
+    return `${first} : la définition de données (LDD) n'est pas admise` +
+      (views ? ", sauf CREATE VIEW et DROP VIEW." : ".");
+  }
+  if (first === "(") {
+    const inner = words.find((w) => w !== "(");
+    if (inner === "SELECT" || inner === "WITH") return null;
+    return "Ce champ doit contenir une requête SQL (et non du texte libre ou un autre code).";
+  }
+  if (!SQL_QUERY_STARTERS.has(first)) {
+    return `Ce champ doit contenir une requête SQL, pas du texte libre ni un autre code (commence par « ${first} »).`;
+  }
+  if (first === "SELECT" && words.length < 2) return "Requête SELECT incomplète.";
+  if (first === "WITH" && !words.includes("SELECT")) return "Requête WITH incomplète : il manque SELECT.";
+  if (first === "INSERT" && !["INTO", "ALL", "FIRST"].includes(words[1])) return "Requête INSERT incomplète (attendu : INSERT INTO …).";
+  if (first === "UPDATE" && !words.includes("SET")) return "Requête UPDATE incomplète : il manque SET.";
+  if (first === "DELETE" && words.length < 2) return "Requête DELETE incomplète.";
+  return null;
+}
+
+// Contrôle strict d'une réponse avant enregistrement : vide admis (question non traitée),
+// sinon une seule requête SQL simple terminée par « ; » (ni commentaire, ni commande SQL*Plus,
+// ni texte libre, ni bloc PL/SQL, ni LDD interdit, ni plusieurs requêtes).
+// Renvoie le message d'erreur explicatif, ou null si la réponse peut être enregistrée.
+export function submissionRefusal(text, { views = false } = {}) {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return null;
+
+  const statements = [];
+  let words = null;
+
+  for (let pos = 0; pos < raw.length;) {
+    if (!words) {
+      const command = COMMAND_START.exec(raw.slice(pos));
+      if (command) {
+        if (/^REM/i.test(command[0])) return "Les commentaires ne sont pas admis.";
+        return "Les commandes SQL*Plus (SET, PROMPT, DESC…) ne sont pas admises : écrivez une seule requête SQL.";
+      }
+    }
+    TOKEN_RE.lastIndex = pos;
+    const m = TOKEN_RE.exec(raw);
+    const start = pos;
+    pos += m[0].length;
+    if (m.groups.ws !== undefined) continue;
+    if (m.groups.comment !== undefined) return "Les commentaires ne sont pas admis.";
+
+    if (m[0] === "/" && aloneOnLine(raw, start, pos)) {
+      return "Le séparateur « / » n'est pas admis : terminez la requête par « ; ».";
+    }
+    if (m[0] === ";") {
+      if (!words) {
+        return statements.length
+          ? "Il y a un point-virgule en trop après la requête."
+          : "Aucune requête SQL avant le point-virgule « ; ».";
+      }
+      statements.push(words);
+      words = null;
+      continue;
+    }
+
+    const token = m[0];
+    if (m.groups.str !== undefined) {
+      const quotePos = token.indexOf("'");
+      const closed = token.length > quotePos + 1 && token.endsWith("'");
+      if (!closed) return "Une chaîne entre apostrophes n'est pas fermée.";
+    } else if (m.groups.qid !== undefined && token[0] === '"') {
+      if (token.length < 2 || !token.endsWith('"')) return "Un nom entre guillemets n'est pas fermé.";
+    }
+
+    (words ??= []).push(token.toUpperCase());
+  }
+
+  if (statements.length && (statements[0][0] === "BEGIN" || statements[0][0] === "DECLARE")) {
+    return checkStatementKind(statements[0], views);
+  }
+  if (words) {
+    if (statements.length) {
+      return "Plusieurs requêtes (ou du texte après « ; ») : une seule requête SQL par question est admise.";
+    }
+    const kindError = checkStatementKind(words, views);
+    if (kindError) return kindError;
+    return "Il manque un point-virgule : la requête doit se terminer par « ; ».";
+  }
+  if (statements.length > 1) {
+    return "Plusieurs requêtes détectées : une seule requête SQL par question est admise.";
+  }
+  return checkStatementKind(statements[0], views);
+}
+
 // Tirets qui font partie du message : dans un nom ou un texte cités, et dans deux erreurs d'Oracle.
 const OWN_DASH = /"[^"]*"|following '[^\n]*?'(?= - |\n|$)| - (?:parent key not found|child record found)/g;
 
