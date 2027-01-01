@@ -20,6 +20,7 @@ export async function connect(spawn, config, limit) {
           (sql ? ". Aucune instruction de cette exécution n'a été prise en compte ; la base est dans l'état précédent." : "") }];
       }
       current = reply;
+      if (reply.steps.some((s) => s.refused)) return reply.steps; // refusé avant exécution (exam.js) : rien à rejouer
       // Une simple lecture ne change rien ; une erreur, si : un CREATE refusé valide la transaction.
       // Une requête coupée par la session (trop de lignes) ne doit pas être relancée.
       const kept = reply.steps.filter((s) => !s.interrupted);
